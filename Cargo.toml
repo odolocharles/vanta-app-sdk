@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+exclude = ["templates/vanta-app"]
+members = [
+    "crates/vanta-app-core",
+    "crates/vanta-app-ui",
+    "crates/vanta-app-package",
+]

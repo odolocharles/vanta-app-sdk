@@ -1,0 +1,9 @@
+[package]
+name = "vanta-example-app"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+gtk4 = "0.10"
+vanta-app-core = { path = "../../crates/vanta-app-core" }
+vanta-app-ui = { path = "../../crates/vanta-app-ui" }

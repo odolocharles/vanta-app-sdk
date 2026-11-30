@@ -1,0 +1,13 @@
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/templates/vanta-app/target/debug/build/vanta-app-core/2c4c5ba5c98805c0/out/vanta_app_core-2c4c5ba5c98805c0.d: /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/lib.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/config_store.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/discovery.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/events.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manager.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manifest.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/permissions.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/registry.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/runtime.rs
+
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/templates/vanta-app/target/debug/build/vanta-app-core/2c4c5ba5c98805c0/out/libvanta_app_core-2c4c5ba5c98805c0.rmeta: /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/lib.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/config_store.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/discovery.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/events.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manager.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manifest.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/permissions.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/registry.rs /home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/runtime.rs
+
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/lib.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/config_store.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/discovery.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/events.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manager.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/manifest.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/permissions.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/registry.rs:
+/home/f35/sorabbyngo/sorabbyngo-os/vanta-app-sdk/crates/vanta-app-core/src/runtime.rs:
