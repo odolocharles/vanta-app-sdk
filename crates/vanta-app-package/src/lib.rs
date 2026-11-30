@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -50,6 +50,7 @@ pub enum PackageError {
     FileTooLarge(String),
     PackageTooLarge,
     MissingManifest,
+    AllocationFailed,
     InvalidManifest(String),
 }
 
@@ -65,6 +66,7 @@ impl fmt::Display for PackageError {
             Self::FileTooLarge(path) => write!(f, "package file exceeds size limit: {path}"),
             Self::PackageTooLarge => f.write_str("package exceeds total size limit"),
             Self::MissingManifest => f.write_str("package manifest is missing"),
+            Self::AllocationFailed => f.write_str("unable to allocate manifest buffer"),
             Self::InvalidManifest(message) => write!(f, "invalid package manifest: {message}"),
         }
     }
@@ -112,7 +114,7 @@ pub fn inspect<R: Read>(
         .map_err(|error| PackageError::Archive(error.to_string()))?;
 
     let mut inventory = Vec::new();
-    let mut seen_paths = BTreeSet::new();
+    let mut path_index = BTreeMap::<String, bool>::new();
     let mut total_size = 0u64;
     let mut manifest_text = None;
 
@@ -134,7 +136,7 @@ pub fn inspect<R: Read>(
             return Err(PackageError::UnsupportedEntry(safe_path));
         }
 
-        if !seen_paths.insert(safe_path.clone()) {
+        if path_index.contains_key(&safe_path) {
             return Err(PackageError::InvalidPath(safe_path));
         }
 
@@ -146,9 +148,9 @@ pub fn inspect<R: Read>(
             }
 
             let parent_name = parent_path.to_string_lossy();
-            if inventory
-                .iter()
-                .any(|item: &PackageEntry| item.path == parent_name && !item.is_directory)
+            if path_index
+                .get(parent_name.as_ref())
+                .is_some_and(|is_dir| !is_dir)
             {
                 return Err(PackageError::InvalidPath(safe_path));
             }
@@ -159,7 +161,11 @@ pub fn inspect<R: Read>(
         // Reject a file that conflicts with an existing descendant.
         if !is_directory {
             let prefix = format!("{safe_path}/");
-            if inventory.iter().any(|item| item.path.starts_with(&prefix)) {
+            if path_index
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(path, _)| path.starts_with(&prefix))
+            {
                 return Err(PackageError::InvalidPath(safe_path));
             }
         }
@@ -187,7 +193,12 @@ pub fn inspect<R: Read>(
                 return Err(PackageError::FileTooLarge(safe_path));
             }
 
-            let mut content = Vec::with_capacity(size as usize);
+            let capacity =
+                usize::try_from(size).map_err(|_| PackageError::FileTooLarge(safe_path.clone()))?;
+            let mut content = Vec::new();
+            content
+                .try_reserve_exact(capacity)
+                .map_err(|_| PackageError::AllocationFailed)?;
             entry
                 .read_to_end(&mut content)
                 .map_err(|error| PackageError::Archive(error.to_string()))?;
@@ -198,6 +209,7 @@ pub fn inspect<R: Read>(
             );
         }
 
+        path_index.insert(safe_path.clone(), is_directory);
         inventory.push(PackageEntry {
             path: safe_path,
             size,
