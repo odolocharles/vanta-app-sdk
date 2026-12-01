@@ -84,7 +84,9 @@ fn validate_path(path: &Path) -> Result<String, PackageError> {
     for component in path.components() {
         match component {
             Component::Normal(part) => {
-                let value = part.to_string_lossy();
+                let value = part
+                    .to_str()
+                    .ok_or_else(|| PackageError::InvalidPath(path.display().to_string()))?;
 
                 if value.contains('\\') || value.contains('\0') {
                     return Err(PackageError::InvalidPath(path.display().to_string()));
@@ -323,6 +325,18 @@ summary = "Example application"
         assert!(validate_path(Path::new("../outside")).is_err());
         assert!(validate_path(Path::new("/absolute/path")).is_err());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"assets/invalid-\\xff"));
+        assert!(matches!(
+            validate_path(path),
+            Err(PackageError::InvalidPath(_))
+        ));
+    }
     #[test]
     fn rejects_duplicate_paths() {
         let data = create_tar(&[
@@ -365,3 +379,9 @@ summary = "Example application"
         ));
     }
 }
+
+pub mod installer;
+pub mod app_installer;
+
+pub use installer::{install, install_to, uninstall, uninstall_to, InstallError, InstalledPackage};
+pub use app_installer::{AppInstallError, AppInstaller};

@@ -75,6 +75,16 @@ impl AppManager {
         Ok(())
     }
 
+    /// Register an application discovered from an installed filesystem location.
+    pub fn register_discovered(
+        &mut self,
+        manifest: AppManifest,
+        source: PathBuf,
+    ) -> Result<(), AppManagerError> {
+        self.registry.register_discovered(manifest, source)?;
+        Ok(())
+    }
+
     pub fn refresh(&mut self, roots: &[PathBuf]) -> DiscoveryReport {
         discovery::refresh_apps(roots, &mut self.registry)
     }

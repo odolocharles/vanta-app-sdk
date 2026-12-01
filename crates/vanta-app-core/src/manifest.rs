@@ -9,7 +9,7 @@ use crate::{
 const SUPPORTED_SCHEMA_VERSION: u32 = 1;
 
 /// Application manifest loaded from a vanta-app.toml file.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AppManifest {
     pub schema_version: u32,
     pub id: String,
@@ -24,7 +24,7 @@ pub struct AppManifest {
     pub launch: Option<LaunchMetadata>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LaunchMetadata {
     pub command: String,
 }

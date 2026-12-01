@@ -489,6 +489,30 @@ summary = "{name} application"
     }
 
     #[test]
+    fn refresh_preserves_catalog_when_one_of_multiple_roots_fails() {
+        let initial = TestDir::new();
+        initial.app("alpha", &valid_manifest("org.sorabbyngo.alpha", "Alpha"));
+
+        let valid_root = TestDir::new();
+        valid_root.app("beta", &valid_manifest("org.sorabbyngo.beta", "Beta"));
+
+        let mut registry = AppRegistry::new();
+        refresh_apps(&[initial.0.clone()], &mut registry);
+
+        let missing_root = valid_root.0.join("missing-root");
+        let report = refresh_apps(&[valid_root.0.clone(), missing_root], &mut registry);
+
+        assert!(report.issue_count() > 0);
+        assert_eq!(registry.len(), 1);
+        assert!(registry
+            .get(&AppId::new("org.sorabbyngo.alpha").unwrap())
+            .is_some());
+        assert!(registry
+            .get(&AppId::new("org.sorabbyngo.beta").unwrap())
+            .is_none());
+    }
+
+    #[test]
     fn refresh_reports_manual_id_collision() {
         let temp = TestDir::new();
         temp.app(
