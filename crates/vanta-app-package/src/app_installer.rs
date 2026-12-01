@@ -139,6 +139,48 @@ mod tests {
 
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+    #[cfg(unix)]
+    struct ProcessTestCleanup {
+        root: PathBuf,
+        manager: AppManager,
+        app_id: AppId,
+    }
+
+    #[cfg(unix)]
+    impl Drop for ProcessTestCleanup {
+        fn drop(&mut self) {
+            use std::time::{Duration, Instant};
+            use vanta_app_core::process::ProcessStatus;
+
+            let is_active = |manager: &AppManager| {
+                manager
+                    .active_process_ids()
+                    .iter()
+                    .any(|id| id == self.app_id.as_str())
+            };
+
+            if is_active(&self.manager) {
+                let _ = self.manager.stop_process(&self.app_id);
+                let deadline = Instant::now() + Duration::from_secs(5);
+
+                while Instant::now() < deadline {
+                    match self.manager.poll_process(&self.app_id) {
+                        Ok(info)
+                            if matches!(info.status, ProcessStatus::Exited { .. })
+                                && !is_active(&self.manager) =>
+                        {
+                            break;
+                        }
+                        Err(_) => break,
+                        _ => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+            }
+
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
     const APP_ID: &str = "org.sorabbyngo.coordinator-test";
 
     const MANIFEST: &[u8] = br#"
@@ -158,6 +200,51 @@ summary = "Coordinator test application"
         builder
             .append_data(&mut header, "vanta-app.toml", Cursor::new(MANIFEST))
             .unwrap();
+        builder.into_inner().unwrap()
+    }
+
+    #[cfg(unix)]
+    fn create_launch_tar() -> Vec<u8> {
+        const LAUNCH_MANIFEST: &[u8] = br#"
+schema_version = 2
+id = "org.sorabbyngo.coordinator-test"
+name = "Coordinator Test"
+version = "1.0.0"
+summary = "Coordinator test application"
+
+[launch]
+executable = "bin/coordinator-test"
+args = ["--desktop", "profile value"]
+"#;
+        const EXECUTABLE: &[u8] =
+            b"#!/bin/sh\nprintf '%s\\n' \"$@\" > launch-args.txt\nwhile :; do sleep 1; done\n";
+
+        let mut builder = tar::Builder::new(Vec::new());
+
+        let mut manifest_header = tar::Header::new_gnu();
+        manifest_header.set_size(LAUNCH_MANIFEST.len() as u64);
+        manifest_header.set_mode(0o644);
+        manifest_header.set_cksum();
+        builder
+            .append_data(
+                &mut manifest_header,
+                "vanta-app.toml",
+                Cursor::new(LAUNCH_MANIFEST),
+            )
+            .unwrap();
+
+        let mut executable_header = tar::Header::new_gnu();
+        executable_header.set_size(EXECUTABLE.len() as u64);
+        executable_header.set_mode(0o755);
+        executable_header.set_cksum();
+        builder
+            .append_data(
+                &mut executable_header,
+                "bin/coordinator-test",
+                Cursor::new(EXECUTABLE),
+            )
+            .unwrap();
+
         builder.into_inner().unwrap()
     }
 
@@ -275,6 +362,88 @@ summary = "Coordinator test application"
         assert!(!root.join(APP_ID).exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_launches_stops_and_uninstalls_application() {
+        use std::time::{Duration, Instant};
+        use vanta_app_core::process::ProcessStatus;
+
+        let root = temporary_root();
+        let installer = AppInstaller::new(&root, PackageLimits::default());
+        let mut cleanup = ProcessTestCleanup {
+            root,
+            manager: AppManager::new(),
+            app_id: app_id(),
+        };
+
+        let installed = installer
+            .install_and_register(Cursor::new(create_launch_tar()), &mut cleanup.manager)
+            .unwrap();
+
+        let executable = installed.install_path.join("bin/coordinator-test");
+        assert!(executable.is_file());
+
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&executable).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+
+        let started = cleanup.manager.start_process(&app_id()).unwrap();
+        assert!(matches!(started.status, ProcessStatus::Running { .. }));
+
+        let args_file = installed.install_path.join("launch-args.txt");
+        let launch_deadline = Instant::now() + Duration::from_secs(5);
+        while !args_file.exists() && Instant::now() < launch_deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(args_file.is_file(), "launched executable did not run");
+        assert_eq!(
+            fs::read_to_string(&args_file).unwrap(),
+            "--desktop\nprofile value\n"
+        );
+
+        let uninstall_result = installer.uninstall_and_unregister(&app_id(), &mut cleanup.manager);
+        assert!(matches!(
+            uninstall_result,
+            Err(AppInstallError::Unregistration(
+                AppManagerError::ManagedForRemoval(id)
+            )) if id == APP_ID
+        ));
+        assert!(installed.install_path.is_dir());
+        assert!(cleanup.manager.registry().get(&app_id()).is_some());
+
+        cleanup.manager.stop_process(&app_id()).unwrap();
+
+        let stop_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let info = cleanup.manager.poll_process(&app_id()).unwrap();
+            let still_active = cleanup
+                .manager
+                .active_process_ids()
+                .iter()
+                .any(|id| id == APP_ID);
+
+            if matches!(info.status, ProcessStatus::Exited { .. }) && !still_active {
+                break;
+            }
+
+            assert!(
+                Instant::now() < stop_deadline,
+                "application process group did not stop"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        installer
+            .uninstall_and_unregister(&app_id(), &mut cleanup.manager)
+            .unwrap();
+
+        assert!(cleanup.manager.registry().is_empty());
+        assert!(!installed.install_path.exists());
     }
 
     #[test]
