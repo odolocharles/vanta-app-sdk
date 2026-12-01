@@ -380,8 +380,8 @@ summary = "Example application"
     }
 }
 
-pub mod installer;
 pub mod app_installer;
+pub mod installer;
 
-pub use installer::{install, install_to, uninstall, uninstall_to, InstallError, InstalledPackage};
 pub use app_installer::{AppInstallError, AppInstaller};
+pub use installer::{install, install_to, uninstall, uninstall_to, InstallError, InstalledPackage};

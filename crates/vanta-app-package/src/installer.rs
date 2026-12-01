@@ -27,6 +27,15 @@ pub enum InstallError {
     AlreadyInstalled(PathBuf),
     NotInstalled(PathBuf),
     InstallationBusy(PathBuf),
+    QuarantineRestore {
+        original: PathBuf,
+        quarantine: PathBuf,
+        source: io::Error,
+    },
+    QuarantineCleanup {
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for InstallError {
@@ -47,6 +56,21 @@ impl fmt::Display for InstallError {
                     path.display()
                 )
             }
+            Self::QuarantineRestore {
+                original,
+                quarantine,
+                source,
+            } => write!(
+                f,
+                "could not restore {} from quarantine {}: {source}",
+                original.display(),
+                quarantine.display()
+            ),
+            Self::QuarantineCleanup { path, source } => write!(
+                f,
+                "package is unregistered but quarantined cleanup failed at {}: {source}",
+                path.display()
+            ),
         }
     }
 }
@@ -129,6 +153,97 @@ fn acquire_install_lock(root: &Path) -> Result<LockGuard, InstallError> {
     };
 
     Ok(LockGuard { path, _file: file })
+}
+
+/// A package directory temporarily moved aside while its registry entry is removed.
+/// The installation lock remains held until this handle is restored or finalized.
+pub(crate) struct QuarantinedInstall {
+    root: PathBuf,
+    original: PathBuf,
+    quarantine: PathBuf,
+    _lock: LockGuard,
+}
+
+impl QuarantinedInstall {
+    pub(crate) fn restore(self) -> Result<(), InstallError> {
+        fs::rename(&self.quarantine, &self.original).map_err(|source| {
+            InstallError::QuarantineRestore {
+                original: self.original.clone(),
+                quarantine: self.quarantine.clone(),
+                source,
+            }
+        })?;
+        let _ = File::open(&self.root).and_then(|directory| directory.sync_all());
+        Ok(())
+    }
+
+    pub(crate) fn finalize(self) -> Result<(), InstallError> {
+        fs::remove_dir_all(&self.quarantine).map_err(|source| InstallError::QuarantineCleanup {
+            path: self.quarantine.clone(),
+            source,
+        })?;
+        let _ = File::open(&self.root).and_then(|directory| directory.sync_all());
+        Ok(())
+    }
+}
+
+pub(crate) fn begin_uninstall_to(
+    app_id: &AppId,
+    install_root: impl AsRef<Path>,
+) -> Result<QuarantinedInstall, InstallError> {
+    let root = install_root.as_ref();
+
+    let root_metadata = fs::symlink_metadata(root).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            InstallError::NotInstalled(root.join(app_id.as_str()))
+        } else {
+            InstallError::Io(error)
+        }
+    })?;
+
+    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "installation root is not a directory",
+        )
+        .into());
+    }
+
+    let lock = acquire_install_lock(root)?;
+    let original = root.join(app_id.as_str());
+    let metadata = fs::symlink_metadata(&original).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            InstallError::NotInstalled(original.clone())
+        } else {
+            InstallError::Io(error)
+        }
+    })?;
+
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "installation target is not a real directory",
+        )
+        .into());
+    }
+
+    let counter = INSTALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let quarantine = root.join(format!(".vanta-uninstall-{}-{counter}", std::process::id()));
+
+    match fs::symlink_metadata(&quarantine) {
+        Ok(_) => return Err(InstallError::AlreadyInstalled(quarantine)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    fs::rename(&original, &quarantine)?;
+
+    Ok(QuarantinedInstall {
+        root: root.to_path_buf(),
+        original,
+        quarantine,
+        _lock: lock,
+    })
 }
 
 fn create_staging_directory(root: &Path) -> Result<PathBuf, InstallError> {

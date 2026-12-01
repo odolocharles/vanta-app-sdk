@@ -2,11 +2,12 @@ use std::fmt;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 
+use vanta_app_core::AppId;
+
 use vanta_app_core::manager::{AppManager, AppManagerError};
 
-use crate::{
-    install_to, uninstall_to, InstallError, InstalledPackage, PackageLimits,
-};
+use crate::installer::begin_uninstall_to;
+use crate::{install_to, uninstall_to, InstallError, InstalledPackage, PackageLimits};
 
 /// Coordinates package installation with application registry registration.
 pub struct AppInstaller {
@@ -21,6 +22,11 @@ pub enum AppInstallError {
     Rollback {
         registration: AppManagerError,
         rollback: InstallError,
+    },
+    Unregistration(AppManagerError),
+    Restore {
+        unregistration: AppManagerError,
+        restore: InstallError,
     },
 }
 
@@ -37,6 +43,16 @@ impl fmt::Display for AppInstallError {
             } => write!(
                 f,
                 "application registration failed: {registration}; rollback also failed: {rollback}"
+            ),
+            Self::Unregistration(error) => {
+                write!(f, "application unregistration failed; package restored: {error}")
+            }
+            Self::Restore {
+                unregistration,
+                restore,
+            } => write!(
+                f,
+                "application unregistration failed: {unregistration}; package restoration also failed: {restore}"
             ),
         }
     }
@@ -58,6 +74,35 @@ impl AppInstaller {
         }
     }
 
+    /// Unregister a discovered application and remove its installed package.
+    ///
+    /// The package is first moved into a quarantine directory while the
+    /// installation lock is held. If the manager refuses unregistration,
+    /// the package is restored. A cleanup error after successful
+    /// unregistration is reported separately and includes the quarantine path.
+    pub fn uninstall_and_unregister(
+        &self,
+        app_id: &AppId,
+        manager: &mut AppManager,
+    ) -> Result<(), AppInstallError> {
+        let quarantined = begin_uninstall_to(app_id, &self.install_root)?;
+        let expected_source = self.install_root.join(app_id.as_str());
+
+        match manager.unregister_discovered_app(app_id, &expected_source) {
+            Ok(_) => {
+                quarantined.finalize()?;
+                Ok(())
+            }
+            Err(unregistration) => match quarantined.restore() {
+                Ok(()) => Err(AppInstallError::Unregistration(unregistration)),
+                Err(restore) => Err(AppInstallError::Restore {
+                    unregistration,
+                    restore,
+                }),
+            },
+        }
+    }
+
     /// Install a package and register its manifest as filesystem-discovered.
     ///
     /// If registration fails, the newly installed package is removed. If that
@@ -69,10 +114,9 @@ impl AppInstaller {
     ) -> Result<InstalledPackage, AppInstallError> {
         let installed = install_to(reader, &self.install_root, &self.limits)?;
 
-        match manager.register_discovered(
-            installed.manifest.clone(),
-            installed.install_path.clone(),
-        ) {
+        match manager
+            .register_discovered(installed.manifest.clone(), installed.install_path.clone())
+        {
             Ok(()) => Ok(installed),
             Err(registration) => match uninstall_to(&installed.app_id, &self.install_root) {
                 Ok(()) => Err(AppInstallError::Registration(registration)),
@@ -84,7 +128,6 @@ impl AppInstaller {
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -143,7 +186,10 @@ summary = "Coordinator test application"
             .unwrap();
 
         assert_eq!(manager.registry().len(), 1);
-        assert_eq!(manager.registry().get(&app_id()).unwrap().name, "Coordinator Test");
+        assert_eq!(
+            manager.registry().get(&app_id()).unwrap().name,
+            "Coordinator Test"
+        );
         assert_eq!(
             manager.registry().discovered_source(&app_id()),
             Some(&installed.install_path)
@@ -172,8 +218,7 @@ summary = "Coordinator test application"
             })
             .unwrap();
 
-        let result =
-            installer.install_and_register(Cursor::new(create_tar()), &mut manager);
+        let result = installer.install_and_register(Cursor::new(create_tar()), &mut manager);
 
         assert!(matches!(
             result,
@@ -183,7 +228,10 @@ summary = "Coordinator test application"
                 if id == APP_ID
         ));
         assert_eq!(manager.registry().len(), 1);
-        assert!(!root.join(APP_ID).exists(), "failed registration must roll back the installation");
+        assert!(
+            !root.join(APP_ID).exists(),
+            "failed registration must roll back the installation"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -197,19 +245,87 @@ summary = "Coordinator test application"
         let installer = AppInstaller::new(&root, PackageLimits::default());
         let mut manager = AppManager::new();
 
-        let result =
-            installer.install_and_register(Cursor::new(create_tar()), &mut manager);
+        let result = installer.install_and_register(Cursor::new(create_tar()), &mut manager);
 
         assert!(matches!(
             result,
             Err(AppInstallError::Install(InstallError::AlreadyInstalled(_)))
         ));
-        assert_eq!(
-            fs::read(destination.join("preserve.txt")).unwrap(),
-            b"keep"
-        );
+        assert_eq!(fs::read(destination.join("preserve.txt")).unwrap(), b"keep");
         assert!(manager.registry().is_empty());
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uninstalls_and_unregisters_discovered_application() {
+        let root = temporary_root();
+        let installer = AppInstaller::new(&root, PackageLimits::default());
+        let mut manager = AppManager::new();
+
+        installer
+            .install_and_register(Cursor::new(create_tar()), &mut manager)
+            .unwrap();
+
+        installer
+            .uninstall_and_unregister(&app_id(), &mut manager)
+            .unwrap();
+
+        assert!(manager.registry().is_empty());
+        assert!(!root.join(APP_ID).exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restores_package_when_registration_is_manual() {
+        let root = temporary_root();
+        let installer = AppInstaller::new(&root, PackageLimits::default());
+        let installed =
+            crate::install_to(Cursor::new(create_tar()), &root, &PackageLimits::default()).unwrap();
+        let mut manager = AppManager::new();
+
+        manager.register(installed.manifest).unwrap();
+
+        let result = installer.uninstall_and_unregister(&app_id(), &mut manager);
+
+        assert!(matches!(
+            result,
+            Err(AppInstallError::Unregistration(AppManagerError::Registry(
+                vanta_app_core::registry::RegistryError::NotDiscovered(_)
+            )))
+        ));
+        assert!(root.join(APP_ID).is_dir());
+        assert_eq!(manager.registry().len(), 1);
+        assert!(manager.registry().discovered_source(&app_id()).is_none());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn restores_package_when_application_runtime_is_managed() {
+        let root = temporary_root();
+        let installer = AppInstaller::new(&root, PackageLimits::default());
+        let mut manager = AppManager::new();
+
+        installer
+            .install_and_register(Cursor::new(create_tar()), &mut manager)
+            .unwrap();
+        manager.initialize_app(&app_id()).unwrap();
+
+        let result = installer.uninstall_and_unregister(&app_id(), &mut manager);
+
+        assert!(matches!(
+            result,
+            Err(AppInstallError::Unregistration(
+                AppManagerError::ManagedForRemoval(id)
+            )) if id == APP_ID
+        ));
+        assert!(root.join(APP_ID).is_dir());
+        assert!(manager.registry().get(&app_id()).is_some());
+        assert!(manager.runtime(&app_id()).is_some());
+
+        manager.shutdown_app(&app_id()).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 }

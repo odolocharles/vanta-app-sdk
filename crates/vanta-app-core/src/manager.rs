@@ -19,6 +19,7 @@ pub enum AppManagerError {
     UnknownApp(String),
     AlreadyManaged(String),
     NotManaged(String),
+    ManagedForRemoval(String),
 }
 
 impl fmt::Display for AppManagerError {
@@ -31,6 +32,9 @@ impl fmt::Display for AppManagerError {
             Self::UnknownApp(id) => write!(f, "application not registered: {id}"),
             Self::AlreadyManaged(id) => write!(f, "application already managed: {id}"),
             Self::NotManaged(id) => write!(f, "application is not managed: {id}"),
+            Self::ManagedForRemoval(id) => {
+                write!(f, "application must be shut down before removal: {id}")
+            }
         }
     }
 }
@@ -83,6 +87,20 @@ impl AppManager {
     ) -> Result<(), AppManagerError> {
         self.registry.register_discovered(manifest, source)?;
         Ok(())
+    }
+
+    /// Unregister a filesystem-discovered app only when it is not managed
+    /// and its registered installation source matches the expected source.
+    pub fn unregister_discovered_app(
+        &mut self,
+        id: &AppId,
+        expected_source: &std::path::Path,
+    ) -> Result<AppManifest, AppManagerError> {
+        if self.managed.contains_key(id.as_str()) {
+            return Err(AppManagerError::ManagedForRemoval(id.to_string()));
+        }
+
+        Ok(self.registry.remove_discovered(id, expected_source)?)
     }
 
     pub fn refresh(&mut self, roots: &[PathBuf]) -> DiscoveryReport {

@@ -15,6 +15,8 @@ pub struct AppRegistry {
 pub enum RegistryError {
     InvalidManifest(String),
     Duplicate(String),
+    NotDiscovered(String),
+    SourceMismatch(String),
 }
 
 impl fmt::Display for RegistryError {
@@ -22,6 +24,11 @@ impl fmt::Display for RegistryError {
         match self {
             Self::InvalidManifest(message) => write!(f, "invalid manifest: {message}"),
             Self::Duplicate(id) => write!(f, "application already registered: {id}"),
+            Self::NotDiscovered(id) => write!(f, "application is not filesystem-discovered: {id}"),
+            Self::SourceMismatch(id) => write!(
+                f,
+                "installation source does not match registered source: {id}"
+            ),
         }
     }
 }
@@ -131,6 +138,35 @@ impl AppRegistry {
 
     pub fn get(&self, id: &AppId) -> Option<&AppManifest> {
         self.entries.get(id.as_str())
+    }
+
+    /// Remove a filesystem-discovered entry only when its recorded source matches.
+    pub fn remove_discovered(
+        &mut self,
+        id: &AppId,
+        expected_source: &std::path::Path,
+    ) -> Result<AppManifest, RegistryError> {
+        let source = self
+            .discovered_sources
+            .get(id.as_str())
+            .ok_or_else(|| RegistryError::NotDiscovered(id.to_string()))?;
+
+        if source != expected_source {
+            return Err(RegistryError::SourceMismatch(id.to_string()));
+        }
+
+        // Validate both maps before mutating either one.
+        if !self.entries.contains_key(id.as_str()) {
+            return Err(RegistryError::NotDiscovered(id.to_string()));
+        }
+
+        let manifest = self
+            .entries
+            .remove(id.as_str())
+            .ok_or_else(|| RegistryError::NotDiscovered(id.to_string()))?;
+
+        self.discovered_sources.remove(id.as_str());
+        Ok(manifest)
     }
 
     pub fn remove(&mut self, id: &AppId) -> Option<AppManifest> {
