@@ -20,13 +20,13 @@ pub enum AppInstallError {
     Install(InstallError),
     Registration(AppManagerError),
     Rollback {
-        registration: AppManagerError,
-        rollback: InstallError,
+        registration: Box<AppManagerError>,
+        rollback: Box<InstallError>,
     },
     Unregistration(AppManagerError),
     Restore {
-        unregistration: AppManagerError,
-        restore: InstallError,
+        unregistration: Box<AppManagerError>,
+        restore: Box<InstallError>,
     },
 }
 
@@ -96,8 +96,8 @@ impl AppInstaller {
             Err(unregistration) => match quarantined.restore() {
                 Ok(()) => Err(AppInstallError::Unregistration(unregistration)),
                 Err(restore) => Err(AppInstallError::Restore {
-                    unregistration,
-                    restore,
+                    unregistration: Box::new(unregistration),
+                    restore: Box::new(restore),
                 }),
             },
         }
@@ -121,8 +121,8 @@ impl AppInstaller {
             Err(registration) => match uninstall_to(&installed.app_id, &self.install_root) {
                 Ok(()) => Err(AppInstallError::Registration(registration)),
                 Err(rollback) => Err(AppInstallError::Rollback {
-                    registration,
-                    rollback,
+                    registration: Box::new(registration),
+                    rollback: Box::new(rollback),
                 }),
             },
         }

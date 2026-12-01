@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::{
     discovery::{self, DiscoveryReport},
     manifest::AppManifest,
+    process::{AppProcessSupervisor, ProcessError, ProcessInfo},
     registry::{AppRegistry, RegistryError},
     runtime::{AppRuntime, RuntimeState},
     AppId,
@@ -16,6 +17,7 @@ pub enum AppManagerError {
     Manifest(String),
     Config(crate::config_store::ConfigStoreError),
     Runtime(crate::runtime::RuntimeError),
+    Process(ProcessError),
     UnknownApp(String),
     AlreadyManaged(String),
     NotManaged(String),
@@ -29,11 +31,15 @@ impl fmt::Display for AppManagerError {
             Self::Manifest(message) => write!(f, "manifest error: {message}"),
             Self::Config(error) => write!(f, "{error}"),
             Self::Runtime(error) => write!(f, "{error}"),
+            Self::Process(error) => write!(f, "{error}"),
             Self::UnknownApp(id) => write!(f, "application not registered: {id}"),
             Self::AlreadyManaged(id) => write!(f, "application already managed: {id}"),
             Self::NotManaged(id) => write!(f, "application is not managed: {id}"),
             Self::ManagedForRemoval(id) => {
-                write!(f, "application must be shut down before removal: {id}")
+                write!(
+                    f,
+                    "application must stop all managed runtimes and processes before removal: {id}"
+                )
             }
         }
     }
@@ -59,14 +65,22 @@ impl From<crate::runtime::RuntimeError> for AppManagerError {
     }
 }
 
-/// Coordinates application catalog operations and in-process runtime lifecycles.
+impl From<ProcessError> for AppManagerError {
+    fn from(value: ProcessError) -> Self {
+        Self::Process(value)
+    }
+}
+
+/// Coordinates application catalog operations, in-process runtimes, and child processes.
 ///
-/// This manager does not execute manifest launch commands or enforce OS-level
-/// sandboxing. Those responsibilities belong to dedicated Vanta platform services.
+/// Child processes are managed by a dedicated supervisor. This manager does not
+/// enforce OS-level sandboxing; process capabilities remain metadata until a
+/// platform-level security boundary is implemented.
 #[derive(Default)]
 pub struct AppManager {
     registry: AppRegistry,
     managed: BTreeMap<String, AppRuntime>,
+    processes: AppProcessSupervisor,
 }
 
 impl AppManager {
@@ -100,7 +114,35 @@ impl AppManager {
             return Err(AppManagerError::ManagedForRemoval(id.to_string()));
         }
 
+        // Reap an exited child before deciding whether package removal is safe.
+        if self.processes.is_active(id) {
+            self.processes.poll_app(id)?;
+            if self.processes.is_active(id) {
+                return Err(AppManagerError::ManagedForRemoval(id.to_string()));
+            }
+        }
+
         Ok(self.registry.remove_discovered(id, expected_source)?)
+    }
+
+    /// Launch an installed, filesystem-discovered application.
+    pub fn start_process(&mut self, id: &AppId) -> Result<ProcessInfo, AppManagerError> {
+        Ok(self.processes.start_app(&self.registry, id)?)
+    }
+
+    /// Check a child process and reap it if it has exited.
+    pub fn poll_process(&mut self, id: &AppId) -> Result<ProcessInfo, AppManagerError> {
+        Ok(self.processes.poll_app(id)?)
+    }
+
+    /// Request graceful termination of a managed child process.
+    pub fn stop_process(&mut self, id: &AppId) -> Result<ProcessInfo, AppManagerError> {
+        Ok(self.processes.stop_app(id)?)
+    }
+
+    /// Return IDs whose child processes have not yet been reaped.
+    pub fn active_process_ids(&self) -> Vec<String> {
+        self.processes.active_ids()
     }
 
     pub fn refresh(&mut self, roots: &[PathBuf]) -> DiscoveryReport {
@@ -183,6 +225,7 @@ impl AppManager {
 mod tests {
     use super::*;
     use crate::permissions::Capability;
+    use crate::process::ProcessStatus;
     use crate::runtime::RuntimeState;
 
     fn app_id(value: &str) -> AppId {
@@ -284,5 +327,192 @@ mod tests {
             .declared()
             .contains(Capability::Network));
         assert!(!runtime.permissions().is_granted(Capability::Network));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_process_blocks_removal_until_reaped() {
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use crate::manifest::LaunchMetadata;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vanta-manager-process-test-{}-{unique}",
+            std::process::id()
+        ));
+        let executable_dir = root.join("bin");
+        fs::create_dir_all(&executable_dir).unwrap();
+
+        let executable = executable_dir.join("app");
+        fs::write(
+            &executable,
+            "#!/bin/sh\ntrap \"\" TERM\nexec /bin/sleep \"$1\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let app_id = app_id("org.sorabbyngo.manager-test");
+        let manifest = AppManifest {
+            schema_version: 2,
+            id: app_id.to_string(),
+            name: "Manager Process Test".to_owned(),
+            version: "1.0.0".to_owned(),
+            summary: "Manager child-process lifecycle test".to_owned(),
+            capabilities: vec![],
+            categories: vec![],
+            launch: Some(LaunchMetadata {
+                command: None,
+                executable: Some("bin/app".to_owned()),
+                args: vec!["30".to_owned()],
+            }),
+        };
+
+        let mut manager = AppManager::new();
+        manager.register_discovered(manifest, root.clone()).unwrap();
+
+        let started = manager.start_process(&app_id).unwrap();
+        assert!(matches!(started.status, ProcessStatus::Running { .. }));
+
+        assert!(matches!(
+            manager.unregister_discovered_app(&app_id, &root),
+            Err(AppManagerError::ManagedForRemoval(_))
+        ));
+
+        let stop_result = manager.stop_process(&app_id).unwrap();
+        assert!(matches!(stop_result.status, ProcessStatus::Running { .. }));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let info = manager.poll_process(&app_id).unwrap();
+            let still_active = manager
+                .active_process_ids()
+                .iter()
+                .any(|active_id| active_id == &app_id.to_string());
+
+            if matches!(info.status, ProcessStatus::Exited { .. }) && !still_active {
+                break;
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "child process group did not exit after SIGTERM and escalation"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        manager.unregister_discovered_app(&app_id, &root).unwrap();
+        assert!(manager.registry().get(&app_id).is_none());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn descendant_process_blocks_removal_after_application_exits() {
+        use std::{
+            fs,
+            os::unix::fs::PermissionsExt,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        use crate::manifest::LaunchMetadata;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vanta-manager-descendant-test-{}-{unique}",
+            std::process::id()
+        ));
+        let executable_dir = root.join("bin");
+        fs::create_dir_all(&executable_dir).unwrap();
+
+        let executable = executable_dir.join("app");
+        fs::write(&executable, "#!/bin/sh\nsleep 30 &\nexit 0\n").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let app_id = app_id("org.sorabbyngo.manager-descendant-test");
+        let manifest = AppManifest {
+            schema_version: 2,
+            id: app_id.to_string(),
+            name: "Manager Descendant Test".to_owned(),
+            version: "1.0.0".to_owned(),
+            summary: "Manager descendant-process lifecycle test".to_owned(),
+            capabilities: vec![],
+            categories: vec![],
+            launch: Some(LaunchMetadata {
+                command: None,
+                executable: Some("bin/app".to_owned()),
+                args: vec![],
+            }),
+        };
+
+        let mut manager = AppManager::new();
+        manager.register_discovered(manifest, root.clone()).unwrap();
+        manager.start_process(&app_id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let info = manager.poll_process(&app_id).unwrap();
+            if matches!(info.status, ProcessStatus::Exited { .. }) {
+                break;
+            }
+
+            assert!(Instant::now() < deadline, "application leader did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let app_id_string = app_id.to_string();
+        assert!(
+            manager
+                .active_process_ids()
+                .iter()
+                .any(|id| id == &app_id_string),
+            "descendant process group should remain active after its leader exits"
+        );
+        assert!(matches!(
+            manager.unregister_discovered_app(&app_id, &root),
+            Err(AppManagerError::ManagedForRemoval(_))
+        ));
+        assert!(matches!(
+            manager.start_process(&app_id),
+            Err(AppManagerError::Process(ProcessError::AlreadyRunning(_)))
+        ));
+
+        manager.stop_process(&app_id).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            manager.poll_process(&app_id).unwrap();
+            let still_active = manager
+                .active_process_ids()
+                .iter()
+                .any(|id| id == &app_id_string);
+
+            if !still_active {
+                break;
+            }
+
+            assert!(
+                Instant::now() < deadline,
+                "descendant process group remained active after SIGTERM"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        manager.unregister_discovered_app(&app_id, &root).unwrap();
+        assert!(manager.registry().get(&app_id).is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }

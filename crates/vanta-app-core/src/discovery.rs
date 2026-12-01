@@ -304,7 +304,7 @@ summary = "{name} application"
         temp.app("beta", &valid_manifest("org.sorabbyngo.beta", "Beta"));
 
         let mut registry = AppRegistry::new();
-        let report = discover_apps(&[temp.0.clone()], &mut registry);
+        let report = discover_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 2);
         assert_eq!(report.issue_count(), 0);
@@ -318,7 +318,7 @@ summary = "{name} application"
         temp.app("valid", &valid_manifest("org.sorabbyngo.valid", "Valid"));
 
         let mut registry = AppRegistry::new();
-        let report = discover_apps(&[temp.0.clone()], &mut registry);
+        let report = discover_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 1);
         assert_eq!(report.issue_count(), 1);
@@ -332,7 +332,7 @@ summary = "{name} application"
         temp.app("valid", &valid_manifest("org.sorabbyngo.valid", "Valid"));
 
         let mut registry = AppRegistry::new();
-        let report = discover_apps(&[temp.0.clone()], &mut registry);
+        let report = discover_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 1);
         assert_eq!(report.issue_count(), 1);
@@ -348,7 +348,7 @@ summary = "{name} application"
         );
 
         let mut registry = AppRegistry::new();
-        let report = discover_apps(&[temp.0.clone()], &mut registry);
+        let report = discover_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 1);
         assert_eq!(report.issue_count(), 1);
@@ -373,7 +373,7 @@ summary = "{name} application"
         fs::write(temp.0.join("ordinary-file"), "ignored").unwrap();
 
         let mut registry = AppRegistry::new();
-        let report = discover_apps(&[temp.0.clone()], &mut registry);
+        let report = discover_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 0);
         assert_eq!(report.issue_count(), 0);
@@ -385,7 +385,7 @@ summary = "{name} application"
         temp.app("alpha", &valid_manifest("org.sorabbyngo.alpha", "Alpha"));
 
         let mut registry = AppRegistry::new();
-        let first = refresh_apps(&[temp.0.clone()], &mut registry);
+        let first = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(first.registered_count(), 1);
         assert!(registry
@@ -394,7 +394,7 @@ summary = "{name} application"
 
         fs::remove_dir_all(temp.0.join("alpha")).unwrap();
 
-        let second = refresh_apps(&[temp.0.clone()], &mut registry);
+        let second = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(second.registered_count(), 0);
         assert!(registry
@@ -409,11 +409,11 @@ summary = "{name} application"
         temp.app("alpha", &valid_manifest("org.sorabbyngo.alpha", "Alpha"));
 
         let mut registry = AppRegistry::new();
-        refresh_apps(&[temp.0.clone()], &mut registry);
+        refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         fs::remove_dir_all(temp.0.join("alpha")).unwrap();
 
-        let report = refresh_apps(&[temp.0.clone()], &mut registry);
+        let report = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.issue_count(), 0);
         assert_eq!(report.registered_count(), 0);
@@ -426,7 +426,7 @@ summary = "{name} application"
         temp.app("alpha", &valid_manifest("org.sorabbyngo.alpha", "Alpha"));
 
         let mut registry = AppRegistry::new();
-        refresh_apps(&[temp.0.clone()], &mut registry);
+        refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         let missing_root = temp.0.join("missing-root");
         let report = refresh_apps(&[missing_root], &mut registry);
@@ -452,7 +452,7 @@ summary = "{name} application"
         let mut registry = AppRegistry::new();
         registry.register(manual).unwrap();
 
-        let report = refresh_apps(&[temp.0.clone()], &mut registry);
+        let report = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.issue_count(), 0);
         assert_eq!(registry.len(), 2);
@@ -474,7 +474,7 @@ summary = "{name} application"
         );
 
         let mut registry = AppRegistry::new();
-        let report = refresh_apps(&[temp.0.clone()], &mut registry);
+        let report = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 1);
         assert_eq!(report.issue_count(), 1);
@@ -497,7 +497,7 @@ summary = "{name} application"
         valid_root.app("beta", &valid_manifest("org.sorabbyngo.beta", "Beta"));
 
         let mut registry = AppRegistry::new();
-        refresh_apps(&[initial.0.clone()], &mut registry);
+        refresh_apps(std::slice::from_ref(&initial.0), &mut registry);
 
         let missing_root = valid_root.0.join("missing-root");
         let report = refresh_apps(&[valid_root.0.clone(), missing_root], &mut registry);
@@ -527,7 +527,7 @@ summary = "{name} application"
         let mut registry = AppRegistry::new();
         registry.register(manual).unwrap();
 
-        let report = refresh_apps(&[temp.0.clone()], &mut registry);
+        let report = refresh_apps(std::slice::from_ref(&temp.0), &mut registry);
 
         assert_eq!(report.registered_count(), 1);
         assert_eq!(report.issue_count(), 1);

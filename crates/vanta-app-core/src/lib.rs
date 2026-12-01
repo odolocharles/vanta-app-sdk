@@ -4,6 +4,7 @@ pub mod events;
 pub mod manager;
 pub mod manifest;
 pub mod permissions;
+pub mod process;
 pub mod registry;
 pub mod runtime;
 

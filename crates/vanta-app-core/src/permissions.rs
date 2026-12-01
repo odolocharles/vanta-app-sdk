@@ -23,12 +23,6 @@ impl CapabilitySet {
         Self::default()
     }
 
-    pub fn from_iter(iter: impl IntoIterator<Item = Capability>) -> Self {
-        Self {
-            capabilities: iter.into_iter().collect(),
-        }
-    }
-
     pub fn insert(&mut self, capability: Capability) -> bool {
         self.capabilities.insert(capability)
     }
@@ -47,6 +41,14 @@ impl CapabilitySet {
 
     pub fn is_empty(&self) -> bool {
         self.capabilities.is_empty()
+    }
+}
+
+impl FromIterator<Capability> for CapabilitySet {
+    fn from_iter<T: IntoIterator<Item = Capability>>(iter: T) -> Self {
+        Self {
+            capabilities: iter.into_iter().collect(),
+        }
     }
 }
 

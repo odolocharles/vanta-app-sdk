@@ -1,6 +1,8 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -311,6 +313,9 @@ pub fn install_to<R: Read + Seek>(
         limits,
     )?;
 
+    #[cfg(unix)]
+    normalize_directory_permissions(&staging_path)?;
+
     File::open(&staging_path)?.sync_all()?;
 
     // The staging directory is inside the installation root, so publication
@@ -385,6 +390,22 @@ pub fn uninstall_to(app_id: &AppId, install_root: impl AsRef<Path>) -> Result<()
     Ok(())
 }
 
+#[cfg(unix)]
+fn normalize_directory_permissions(root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+
+        if file_type.is_dir() {
+            normalize_directory_permissions(&path)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+    }
+
+    fs::set_permissions(root, fs::Permissions::from_mode(0o755))
+}
+
 fn extract_verified<R: Read>(
     reader: R,
     staging_root: &Path,
@@ -406,7 +427,7 @@ fn extract_verified<R: Read>(
             return Err(PackageError::TooManyEntries.into());
         }
 
-        let mut entry = entry_result.map_err(|error| PackageError::Archive(error.to_string()))?;
+        let entry = entry_result.map_err(|error| PackageError::Archive(error.to_string()))?;
 
         let path = entry
             .path()
@@ -414,6 +435,10 @@ fn extract_verified<R: Read>(
         let safe_path = validate_path(&path)?;
         let entry_type = entry.header().entry_type();
         let is_directory = entry_type.is_dir();
+        let archive_mode = entry
+            .header()
+            .mode()
+            .map_err(|error| PackageError::Archive(error.to_string()))?;
 
         if !is_directory && !entry_type.is_file() {
             return Err(PackageError::UnsupportedEntry(safe_path).into());
@@ -516,6 +541,16 @@ fn extract_verified<R: Read>(
             }
 
             output.sync_all()?;
+            drop(output);
+
+            #[cfg(unix)]
+            {
+                // Normalize permissions while preserving executable intent.
+                // Executable payloads become 0o755; other files become 0o644.
+                let is_executable = !is_manifest && (archive_mode & 0o111 != 0);
+                let final_mode = if is_executable { 0o755 } else { 0o644 };
+                fs::set_permissions(&destination, fs::Permissions::from_mode(final_mode))?;
+            }
         }
 
         count += 1;
@@ -552,12 +587,20 @@ summary = "Installer test application"
 "#;
 
     fn create_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|(name, content)| (*name, *content, 0o644))
+            .collect();
+        create_tar_with_modes(&entries)
+    }
+
+    fn create_tar_with_modes(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
         let mut builder = tar::Builder::new(Vec::new());
 
-        for (name, content) in entries {
+        for (name, content, mode) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_size(content.len() as u64);
-            header.set_mode(0o644);
+            header.set_mode(*mode);
             header.set_cksum();
 
             builder
@@ -604,6 +647,97 @@ summary = "Installer test application"
 
             Ok(result)
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_only_executable_bits_from_archive_files() {
+        let root = temporary_root();
+        let data = create_tar_with_modes(&[
+            ("vanta-app.toml", MANIFEST, 0o777),
+            ("bin/example-app", b"executable", 0o755),
+            ("share/data.txt", b"data", 0o666),
+        ]);
+
+        let installed = install_to(Cursor::new(data), &root, &PackageLimits::default()).unwrap();
+
+        let executable_mode = fs::metadata(installed.install_path.join("bin/example-app"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let data_mode = fs::metadata(installed.install_path.join("share/data.txt"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let manifest_mode = fs::metadata(installed.install_path.join("vanta-app.toml"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+
+        assert_eq!(executable_mode, 0o755);
+        assert_eq!(data_mode, 0o644);
+        assert_eq!(manifest_mode, 0o644);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalizes_explicit_and_implicit_directory_permissions() {
+        let root = temporary_root();
+
+        let mut builder = tar::Builder::new(Vec::new());
+
+        let mut directory = tar::Header::new_gnu();
+        directory.set_entry_type(tar::EntryType::Directory);
+        directory.set_size(0);
+        directory.set_mode(0o700);
+        directory.set_cksum();
+
+        builder
+            .append_data(&mut directory, "explicit/", Cursor::new([]))
+            .unwrap();
+
+        let mut manifest = tar::Header::new_gnu();
+        manifest.set_size(MANIFEST.len() as u64);
+        manifest.set_mode(0o644);
+        manifest.set_cksum();
+
+        builder
+            .append_data(&mut manifest, "vanta-app.toml", Cursor::new(MANIFEST))
+            .unwrap();
+
+        let payload = b"nested payload";
+        let mut file = tar::Header::new_gnu();
+        file.set_size(payload.len() as u64);
+        file.set_mode(0o644);
+        file.set_cksum();
+
+        builder
+            .append_data(&mut file, "implicit/deep/payload.txt", Cursor::new(payload))
+            .unwrap();
+
+        let installed = install_to(
+            Cursor::new(builder.into_inner().unwrap()),
+            &root,
+            &PackageLimits::default(),
+        )
+        .unwrap();
+
+        for directory in [
+            installed.install_path.clone(),
+            installed.install_path.join("explicit"),
+            installed.install_path.join("implicit"),
+            installed.install_path.join("implicit/deep"),
+        ] {
+            let mode = fs::metadata(directory).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

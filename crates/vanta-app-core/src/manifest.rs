@@ -6,7 +6,8 @@ use crate::{
     AppId, AppIdError, AppMetadata,
 };
 
-const SUPPORTED_SCHEMA_VERSION: u32 = 1;
+const MIN_SUPPORTED_SCHEMA_VERSION: u32 = 1;
+const MAX_SUPPORTED_SCHEMA_VERSION: u32 = 2;
 
 /// Application manifest loaded from a vanta-app.toml file.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -26,7 +27,18 @@ pub struct AppManifest {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LaunchMetadata {
-    pub command: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaunchSpec {
+    pub executable: String,
+    pub args: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -38,6 +50,7 @@ pub enum ManifestError {
     InvalidCapability(String),
     DuplicateCapability(String),
     InvalidLaunchCommand,
+    InvalidLaunchFormat,
 }
 
 impl fmt::Display for ManifestError {
@@ -56,6 +69,9 @@ impl fmt::Display for ManifestError {
                 write!(f, "duplicate capability: {capability}")
             }
             Self::InvalidLaunchCommand => f.write_str("invalid launch command"),
+            Self::InvalidLaunchFormat => {
+                f.write_str("launch fields do not match manifest schema version")
+            }
         }
     }
 }
@@ -77,7 +93,9 @@ impl AppManifest {
     }
 
     pub fn validate(&self) -> Result<(), ManifestError> {
-        if self.schema_version != SUPPORTED_SCHEMA_VERSION {
+        if !(MIN_SUPPORTED_SCHEMA_VERSION..=MAX_SUPPORTED_SCHEMA_VERSION)
+            .contains(&self.schema_version)
+        {
             return Err(ManifestError::UnsupportedSchema(self.schema_version));
         }
 
@@ -103,15 +121,73 @@ impl AppManifest {
         }
 
         if let Some(launch) = &self.launch {
-            if launch.command.trim().is_empty()
-                || launch.command.contains('\n')
-                || launch.command.contains('\0')
-            {
-                return Err(ManifestError::InvalidLaunchCommand);
+            match self.schema_version {
+                1 => {
+                    let Some(command) = launch.command.as_deref() else {
+                        return Err(ManifestError::InvalidLaunchFormat);
+                    };
+
+                    if launch.executable.is_some() || !launch.args.is_empty() {
+                        return Err(ManifestError::InvalidLaunchFormat);
+                    }
+
+                    if command.trim().is_empty() || command.contains('\n') || command.contains('\0')
+                    {
+                        return Err(ManifestError::InvalidLaunchCommand);
+                    }
+                }
+                2 => {
+                    let Some(executable) = launch.executable.as_deref() else {
+                        return Err(ManifestError::InvalidLaunchFormat);
+                    };
+
+                    if launch.command.is_some() {
+                        return Err(ManifestError::InvalidLaunchFormat);
+                    }
+
+                    if executable.trim().is_empty()
+                        || executable.contains('\n')
+                        || executable.contains('\0')
+                        || launch.args.iter().any(|arg| arg.contains('\0'))
+                    {
+                        return Err(ManifestError::InvalidLaunchCommand);
+                    }
+                }
+                version => return Err(ManifestError::UnsupportedSchema(version)),
             }
         }
 
         Ok(())
+    }
+
+    /// Normalize either supported manifest launch format into a direct process spec.
+    /// The executable is never interpreted as a shell command.
+    pub fn launch_spec(&self) -> Result<Option<LaunchSpec>, ManifestError> {
+        self.validate()?;
+
+        let Some(launch) = &self.launch else {
+            return Ok(None);
+        };
+
+        let spec = match self.schema_version {
+            1 => LaunchSpec {
+                executable: launch
+                    .command
+                    .clone()
+                    .ok_or(ManifestError::InvalidLaunchFormat)?,
+                args: Vec::new(),
+            },
+            2 => LaunchSpec {
+                executable: launch
+                    .executable
+                    .clone()
+                    .ok_or(ManifestError::InvalidLaunchFormat)?,
+                args: launch.args.clone(),
+            },
+            version => return Err(ManifestError::UnsupportedSchema(version)),
+        };
+
+        Ok(Some(spec))
     }
 
     pub fn app_id(&self) -> Result<AppId, ManifestError> {
@@ -166,6 +242,20 @@ categories = ["Utility"]
 command = "example-app"
 "#;
 
+    const VALID_V2: &str = r#"
+schema_version = 2
+id = "org.sorabbyngo.example"
+name = "Example App"
+version = "0.1.0"
+summary = "Example application"
+capabilities = ["network", "notifications"]
+categories = ["Utility"]
+
+[launch]
+executable = "bin/example-app"
+args = ["--desktop", "--profile", "default"]
+"#;
+
     #[test]
     fn parses_valid_manifest() {
         let manifest = AppManifest::parse(VALID).unwrap();
@@ -191,10 +281,10 @@ command = "example-app"
 
     #[test]
     fn rejects_unsupported_schema() {
-        let input = VALID.replace("schema_version = 1", "schema_version = 2");
+        let input = VALID.replace("schema_version = 1", "schema_version = 3");
         assert_eq!(
             AppManifest::parse(&input).unwrap_err(),
-            ManifestError::UnsupportedSchema(2)
+            ManifestError::UnsupportedSchema(3)
         );
     }
 
@@ -240,6 +330,76 @@ command = "example-app"
     #[test]
     fn rejects_invalid_launch_command() {
         let input = VALID.replace("command = \"example-app\"", "command = \"\"");
+        assert_eq!(
+            AppManifest::parse(&input).unwrap_err(),
+            ManifestError::InvalidLaunchCommand
+        );
+    }
+
+    #[test]
+    fn parses_schema_v2_launch_spec() {
+        let manifest = AppManifest::parse(VALID_V2).unwrap();
+        assert_eq!(
+            manifest.launch_spec().unwrap(),
+            Some(LaunchSpec {
+                executable: "bin/example-app".to_string(),
+                args: vec![
+                    "--desktop".to_string(),
+                    "--profile".to_string(),
+                    "default".to_string(),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn normalizes_schema_v1_command_to_launch_spec() {
+        let manifest = AppManifest::parse(VALID).unwrap();
+        assert_eq!(
+            manifest.launch_spec().unwrap(),
+            Some(LaunchSpec {
+                executable: "example-app".to_string(),
+                args: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_schema_v1_with_schema_v2_launch_fields() {
+        let input = VALID.replace(
+            "command = \"example-app\"",
+            "executable = \"bin/example-app\"",
+        );
+        assert_eq!(
+            AppManifest::parse(&input).unwrap_err(),
+            ManifestError::InvalidLaunchFormat
+        );
+    }
+
+    #[test]
+    fn rejects_schema_v2_with_legacy_command() {
+        let input = VALID_V2.replace(
+            "executable = \"bin/example-app\"",
+            "command = \"example-app\"",
+        );
+        assert_eq!(
+            AppManifest::parse(&input).unwrap_err(),
+            ManifestError::InvalidLaunchFormat
+        );
+    }
+
+    #[test]
+    fn rejects_empty_schema_v2_executable() {
+        let input = VALID_V2.replace("executable = \"bin/example-app\"", "executable = \"\"");
+        assert_eq!(
+            AppManifest::parse(&input).unwrap_err(),
+            ManifestError::InvalidLaunchCommand
+        );
+    }
+
+    #[test]
+    fn rejects_nul_in_schema_v2_argument() {
+        let input = VALID_V2.replace("\"--desktop\"", "\"bad\\u0000argument\"");
         assert_eq!(
             AppManifest::parse(&input).unwrap_err(),
             ManifestError::InvalidLaunchCommand
